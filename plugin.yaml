@@ -19,7 +19,7 @@ tags:
 - fmcw
 - cepstrum
 - vibrometry
-- trng
+- csprng
 - min-entropy
 requires_env: []
 optional_env: []

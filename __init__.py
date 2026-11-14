@@ -1,4 +1,4 @@
-"""velvet-transducer: Active Ultrasonic Sonar, Mechanical Vibrometer, R&D Stream & Physical TRNG."""
+"""velvet-transducer: Active Ultrasonic Sonar, Mechanical Vibrometer, R&D Stream & OS CSPRNG."""
 
 from __future__ import annotations
 

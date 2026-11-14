@@ -1,11 +1,9 @@
-"""Ultrasonic LFM matched-filter sonar, mechanical cepstrum vibrometer, and physical TRNG engine."""
+"""Ultrasonic LFM matched-filter sonar, mechanical cepstrum vibrometer, and OS CSPRNG entropy generator."""
 
 from __future__ import annotations
 
-import hashlib
 import json
 import math
-import time
 from typing import Any, Dict, List, Optional
 
 import numpy as np
@@ -41,11 +39,19 @@ def synthesize_lfm_chirp(
 
 
 def handle_transducer_sonar_ping(args: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
-    fs = int(args.get("sample_rate_hz", 48000))
-    temp_c = float(args.get("ambient_temp_celsius", 24.0))
-    f0_hz = float(args.get("f0_hz", 18500.0))
-    f1_hz = float(args.get("f1_hz", 21500.0))
-    duration_s = float(args.get("duration_s", 0.040))
+    fs = min(96000, max(8000, int(args.get("sample_rate_hz", 48000))))
+    temp_c = min(60.0, max(-20.0, float(args.get("ambient_temp_celsius", 24.0))))
+    duration_s = min(0.060, max(0.005, float(args.get("duration_s", 0.040))))
+
+    max_f = min(24000.0, (fs / 2.0) - 100.0)
+    f0_hz = min(max_f, max(1000.0, float(args.get("f0_hz", 18500.0))))
+    f1_hz = min(max_f, max(1000.0, float(args.get("f1_hz", 21500.0))))
+
+    if abs(f1_hz - f0_hz) < 100.0:
+        if f0_hz + 100.0 <= max_f:
+            f1_hz = f0_hz + 100.0
+        else:
+            f0_hz = max(1000.0, f1_hz - 100.0)
 
     c_sound = speed_of_sound_mps(temp_c)
     bandwidth_hz = abs(f1_hz - f0_hz)
@@ -53,7 +59,7 @@ def handle_transducer_sonar_ping(args: Dict[str, Any], **kwargs: Any) -> Dict[st
     tx_chirp = synthesize_lfm_chirp(fs=fs, duration_s=duration_s, f0_hz=f0_hz, f1_hz=f1_hz)
 
     mode = "real_audio"
-    rx_samples = int(round(fs * 0.065))
+    rx_samples = max(int(round(fs * 0.065)), int(round(fs * (duration_s + 0.025))))
 
     try:
         import sounddevice as sd
@@ -205,44 +211,12 @@ def handle_transducer_vibrometer(args: Dict[str, Any], **kwargs: Any) -> Dict[st
 
 def handle_transducer_true_entropy(args: Dict[str, Any], **kwargs: Any) -> Dict[str, Any]:
     """
-    Generate random bytes from the host OS CSPRNG (os.urandom: BCryptGenRandom on Windows, /dev/urandom on Linux)
-    with Von Neumann debiasing and SHA3-256 cryptographic whitening.
+    Generate random bytes from the host OS CSPRNG (os.urandom: BCryptGenRandom on Windows, /dev/urandom on Linux).
     """
-    num_bytes = min(1024, max(1, int(args.get("num_bytes", 32))))
-    raw_bits: List[int] = []
-
     import os as _os
-    raw_byte_buf = _os.urandom(max(4096, num_bytes * 8))
-    for b in raw_byte_buf:
-        for k in range(8):
-            raw_bits.append((b >> k) & 1)
 
-    # Von Neumann Debiasing: (0,1)->0, (1,0)->1, (0,0)/(1,1)->discard
-    debiased_bits: List[int] = []
-    for i in range(0, len(raw_bits) - 1, 2):
-        b1, b2 = raw_bits[i], raw_bits[i + 1]
-        if b1 != b2:
-            debiased_bits.append(b1)
-
-    # Pack into bytes and whiten via SHA3-256 sponge blocks
-    raw_byte_arr = bytearray()
-    for i in range(0, len(raw_bits) - 7, 8):
-        byte_val = 0
-        for b in raw_bits[i : i + 8]:
-            byte_val = (byte_val << 1) | b
-        raw_byte_arr.append(byte_val)
-
-    whitened = bytearray()
-    counter = 0
-    while len(whitened) < num_bytes:
-        h = hashlib.sha3_256()
-        h.update(bytes(raw_byte_arr))
-        h.update(counter.to_bytes(4, "little"))
-        h.update(time.perf_counter_ns().to_bytes(8, "little"))
-        whitened.extend(h.digest())
-        counter += 1
-
-    final_bytes = bytes(whitened[:num_bytes])
+    num_bytes = min(1024, max(1, int(args.get("num_bytes", 32))))
+    final_bytes = _os.urandom(num_bytes)
 
     # Compute bit-level min-entropy estimate
     whitened_bits = [((b >> k) & 1) for b in final_bytes for k in range(8)]
@@ -286,7 +260,7 @@ TRANSDUCER_VIBROMETER_SCHEMA: Dict[str, Any] = {
 TRANSDUCER_ENTROPY_SCHEMA: Dict[str, Any] = {
     "name": "transducer_true_entropy",
     "description": (
-        "Generate cryptographic random bytes from the host OS CSPRNG (os.urandom) with SHA3-256 whitening."
+        "Generate cryptographic random bytes from the host OS CSPRNG (os.urandom)."
     ),
     "parameters": {
         "type": "object",
@@ -351,8 +325,7 @@ TRANSDUCER_RND_STREAM_SCHEMA: Dict[str, Any] = {
     "name": "velvet_transducer_rnd_stream",
     "description": (
         "Stream real-time R&D physical telemetry into chat and the docked R&D oscilloscope pane: "
-        "20kHz FMCW range + Doppler velocity shift, Schroeder RT60 acoustics, Cepstrum vibration PSD, "
-        "and silicon timing-jitter min-entropy."
+        "20kHz FMCW range profile, Cepstrum vibration PSD, and OS CSPRNG random output."
     ),
     "parameters": {
         "type": "object",
